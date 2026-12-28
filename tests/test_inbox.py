@@ -189,12 +189,15 @@ def test_macos_background_job(tmp_path, monkeypatch):
     monkeypatch.setattr(anki_inbox, "HOME", tmp_path)
     monkeypatch.setattr(anki_inbox, "PLIST", tmp_path / "LaunchAgents/job.plist")
     monkeypatch.setattr(anki_inbox, "lasting_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(anki_inbox, "build_app", lambda launcher: tmp_path / "Anki Inbox")
     monkeypatch.setattr(anki_inbox.subprocess, "run", fake_run)
     monkeypatch.setattr(anki_inbox.os, "getuid", lambda: 501, raising=False)
     anki_inbox.install_schedule()
     job = anki_inbox.plistlib.loads(anki_inbox.PLIST.read_bytes())
     assert job["StartInterval"] == 60
-    assert job["ProgramArguments"][1:] == [str(tmp_path / "app/anki_inbox.py"), "run", "--quiet"]
+    assert job["ProgramArguments"] == [str(tmp_path / "Anki Inbox")]
+    assert anki_inbox.shlex.split((tmp_path / "app/run.sh").read_text("utf-8").splitlines()[1]) == [
+        "exec", "/usr/bin/python3", str(tmp_path / "app/anki_inbox.py"), "run", "--quiet"]
     assert commands == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]
 
 
@@ -298,3 +301,31 @@ def test_google_drive_link_is_not_a_second_drive(tmp_path, monkeypatch):
     (storage / "GoogleDrive-b@example.com/My Drive").mkdir(parents=True)
     with pytest.raises(anki_inbox.SetupError, match="more than one"):
         anki_inbox.find_drive()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the launcher is a shell script")
+def test_launcher_runs_the_script(tmp_path, monkeypatch):
+    home = tmp_path / "it's a home"
+    (home / "app").mkdir(parents=True)
+    (home / "app/anki_inbox.py").write_text("import sys; print(sys.argv[1:])")
+    monkeypatch.setattr(anki_inbox, "HOME", home)
+    monkeypatch.setattr(anki_inbox, "lasting_python", lambda: sys.executable)
+    done = anki_inbox.subprocess.run([str(anki_inbox.write_launcher())], capture_output=True, text=True)
+    assert done.stdout.strip() == "['run', '--quiet']"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="builds a Mac app")
+def test_mac_app_runs_the_launcher_and_is_kept(tmp_path, monkeypatch):
+    home = tmp_path / "it's a home"
+    home.mkdir()
+    monkeypatch.setattr(anki_inbox, "HOME", home)
+    launcher = home / "run.sh"
+    launcher.write_text(f"#!/bin/sh\ntouch {anki_inbox.shlex.quote(str(home / 'ran'))}\nexit 1\n")
+    launcher.chmod(0o755)
+    program = anki_inbox.build_app(launcher)
+    anki_inbox.subprocess.run(["codesign", "--verify", "--strict", str(home / "Anki Inbox.app")], check=True)
+    anki_inbox.subprocess.run([str(program)], timeout=60)
+    assert program.name == "Anki Inbox" and (home / "ran").exists()
+
+    built = program.stat().st_mtime_ns
+    assert anki_inbox.build_app(launcher).stat().st_mtime_ns == built

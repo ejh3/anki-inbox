@@ -50,7 +50,7 @@ You need a Mac, [Anki](https://apps.ankiweb.net), a free [AnkiWeb](https://ankiw
 5. Sync your phone and choose **Download from AnkiWeb**. Look through the starter deck there, then delete it if you like.
 6. In Finder, right-click `Anki Inbox` in Google Drive and choose **Available offline**.
 
-If macOS asks whether Python can access files in Google Drive, allow it. Then check that everything works:
+macOS says that "Anki Inbox" can run in the background. That's this script. If macOS asks whether Anki Inbox can access files in Google Drive, allow it. Then check that everything works:
 
 ```sh
 python3 laptop/anki_inbox.py status
@@ -95,7 +95,7 @@ Run `python3 laptop/anki_inbox.py status` first. The log is `~/.anki-inbox/anki-
 
 | Problem | Fix |
 |---|---|
-| `Operation not permitted` | macOS is blocking the script. In **System Settings > Privacy & Security > Files & Folders**, allow Python to use Google Drive. If it isn't listed, add the Python shown in `~/Library/LaunchAgents/com.anki-inbox.watcher.plist` under **Full Disk Access** |
+| `Operation not permitted` | macOS is blocking the script. Allow **Anki Inbox** in **System Settings > Privacy & Security > Files & Folders**. If it isn't listed, open **Full Disk Access**, click **+**, press **Cmd+Shift+G** and add `~/.anki-inbox/Anki Inbox.app` |
 | Files stay in the inbox | Your computer is asleep, Anki has a dialog or editor open, or AnkiConnect is missing |
 | Cards are on your computer but not your phone | Click **Sync** in Anki to see why it failed, then sync your phone |
 | Files land in `failed/` | Each has an `.error.md` beside it with the reason. Ask any chat to "fix my failed Anki cards". A file ending in `-rejected.json` holds only the bad cards; the rest were imported |

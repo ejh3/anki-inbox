@@ -19,6 +19,7 @@ import logging.handlers
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -572,19 +573,72 @@ def lasting_python():
         return getattr(sys, "_base_executable", None) or sys.executable
 
 
+def write_launcher():
+    """The shell script that starts one check."""
+    launcher = HOME / "app/run.sh"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    command = [lasting_python(), str(HOME / "app/anki_inbox.py"), "run", "--quiet"]
+    launcher.write_text("#!/bin/sh\nexec " + " ".join(map(shlex.quote, command)) + "\n", "utf-8")
+    launcher.chmod(0o755)
+    return launcher
+
+
+def build_app(launcher):
+    """Build a small app that runs the launcher, and return its program.
+
+    macOS names background jobs, and gives them access to files, by program. With its own
+    app, this shows up as "Anki Inbox" and nothing else that uses Python gets its access.
+    """
+    app = HOME / f"{FOLDER}.app"
+    program = app / "Contents/MacOS" / FOLDER
+    quoted = json.dumps(shlex.quote(str(launcher)), ensure_ascii=False)
+    # An error would open a dialog every minute, so it's ignored here and logged by the script.
+    source = f"try\ndo shell script {quoted}\nend try\n"
+    made_from = HOME / "app-source.txt"
+    # A rebuilt app loses its file access, so keep the one that's there if it's the same.
+    if program.exists() and made_from.exists() and made_from.read_text("utf-8") == source:
+        return program
+    if app.exists():
+        shutil.rmtree(app)
+    try:
+        subprocess.run(["osacompile", "-o", str(app), "-e", source],
+                       check=True, capture_output=True, text=True, timeout=120)
+        info_path = app / "Contents/Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        (app / "Contents/MacOS" / info["CFBundleExecutable"]).rename(program)
+        info.update({
+            "CFBundleExecutable": FOLDER, "CFBundleName": FOLDER, "CFBundleDisplayName": FOLDER,
+            "CFBundleIdentifier": LABEL, "LSUIElement": True,  # no Dock icon
+            "NSFileProviderDomainUsageDescription":
+                "Anki Inbox reads new cards from your synced folder and saves a list of your cards there.",
+        })
+        info_path.write_bytes(plistlib.dumps(info))
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)],
+                       check=True, capture_output=True, text=True, timeout=120)
+    except (OSError, KeyError, subprocess.SubprocessError) as error:
+        raise SetupError(f"Couldn't build the background app: {getattr(error, 'stderr', None) or error}")
+    made_from.write_text(source, "utf-8")
+    return program
+
+
 def install_schedule():
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     PLIST.write_bytes(plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [lasting_python(), str(HOME / "app/anki_inbox.py"), "run", "--quiet"],
+        "ProgramArguments": [str(build_app(write_launcher()))],
+        "AssociatedBundleIdentifiers": [LABEL],
         "StartInterval": 60,
         "RunAtLoad": True,
         "StandardErrorPath": str(HOME / "launchd-errors.log"),
     }))
     target = f"gui/{os.getuid()}"
     subprocess.run(["launchctl", "bootout", f"{target}/{LABEL}"], capture_output=True)
-    result = subprocess.run(["launchctl", "bootstrap", target, str(PLIST)],
-                            capture_output=True, text=True)
+    for attempt in range(5):  # macOS may still be removing the old job
+        result = subprocess.run(["launchctl", "bootstrap", target, str(PLIST)],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+        time.sleep(1)
     if result.returncode:
         raise SetupError(f"macOS refused the background job: {result.stderr.strip()}")
 
@@ -629,7 +683,7 @@ def setup(args):
 
     if sys.platform == "darwin":
         install_schedule()
-        log.info("\nDone. The inbox is checked every minute. If macOS asks to let Python access files "
+        log.info("\nDone. The inbox is checked every minute. If macOS asks to let Anki Inbox access files "
                  "in Google Drive, allow it. Check with: python3 laptop/anki_inbox.py status")
     else:
         log.info("\nDone. Now schedule this to run every minute (see the README):\n  %s %s run --quiet",
@@ -658,7 +712,10 @@ def status(config):
         loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
                                 capture_output=True).returncode == 0
         if loaded:
-            python = plistlib.loads(PLIST.read_bytes())["ProgramArguments"][0]
+            try:
+                python = shlex.split((HOME / "app/run.sh").read_text("utf-8").splitlines()[-1])[1]
+            except (OSError, IndexError, ValueError):
+                python = "unknown"
             if not Path(python).exists():
                 show(False, f"The background job's Python is gone ({python}). Run setup again")
         show(loaded, "Background job is loaded" if loaded else "Background job isn't loaded. Run setup again")
@@ -682,7 +739,7 @@ def uninstall():
     if sys.platform == "darwin":
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
         PLIST.unlink(missing_ok=True)
-    for name in ("app", "config.json", "state.json", "lock"):
+    for name in ("app", f"{FOLDER}.app", "app-source.txt", "config.json", "state.json", "lock"):
         path = HOME / name
         shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
     print(f"Removed. Your cards and inbox folder are untouched. Logs are still in {HOME}.")
