@@ -1,0 +1,182 @@
+"""The inbox handles good, broken and half-synced files. AnkiConnect is faked."""
+
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "laptop"))
+import anki_inbox  # noqa: E402
+
+CARDS = json.dumps({"deck": "Net", "cards": [{"front": "Q", "back": "A"}]})
+
+
+class FakeAnki:
+    def __init__(self):
+        self.calls, self.errors = [], {}
+        self.note = {"noteId": 1, "cards": [10], "tags": ["net", "anki-inbox"], "modelName": "Basic",
+                     "fields": {"Front": {"value": "<b>Q&amp;A</b>", "order": 0},
+                                "Back": {"value": "Yes", "order": 1}}}
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                action = request["action"]
+                fake.calls.append(action)
+                body = json.dumps({"result": fake.answer(action, request["params"]),
+                                   "error": fake.errors.get(action)}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def answer(self, action, params):
+        return {"findNotes": [1], "notesInfo": [self.note], "getDecks": {"Net::BGP": [10]},
+                "importPackage": True, "deckNames": ["Net"],
+                "findCards": [10] if params.get("query") in ("prop:lapses>=1", "prop:lapses>=4") else [],
+                }.get(action)
+
+
+@pytest.fixture
+def anki():
+    fake = FakeAnki()
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch, anki):
+    monkeypatch.setattr(anki_inbox, "HOME", tmp_path / "home")
+    root = tmp_path / "Anki Inbox"
+    root.mkdir()
+    config = {"root": str(root), "url": anki.url, "launch_anki": False}
+    return root, lambda: anki_inbox.locked_run(config)
+
+
+def names(folder):
+    return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+
+def test_cards_are_imported_synced_and_indexed(box, anki):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    run()
+    assert names(root / "done") == ["a.json"]
+    assert anki.calls.index("importPackage") < anki.calls.index("sync")
+    overview = (root / "index/anki-index.md").read_text("utf-8")
+    assert "Net::BGP: 1 notes, in `deck Net - BGP.md`" in overview
+    assert "1 notes from `a.json` into Net" in overview
+    assert "- Q&A | Yes [Basic; #net; lapses 4+]" in (root / "index/deck Net - BGP.md").read_text("utf-8")
+    assert "- Q&A | Yes [Basic; #net; lapses 4+] (deck: Net::BGP)" in overview
+
+
+def test_bad_cards_are_rejected_with_reasons_and_others_still_import(box, anki):
+    root, run = box
+    (root / "bad.json").write_text('{"deck": "Net", "cards": [{"front": "Q"}]}')
+    (root / "good.json").write_text(CARDS)
+    run()
+    assert names(root / "failed") == ["bad.json", "bad.json.error.md"]
+    assert "card 1: missing back" in (root / "failed/bad.json.error.md").read_text("utf-8")
+    assert names(root / "done") == ["good.json"]
+
+
+@pytest.mark.parametrize("name", ["half.json", "half.apkg"])
+def test_half_synced_file_waits_then_fails(box, name):
+    root, run = box
+    (root / name).write_text(CARDS[:20])
+    run()
+    assert (root / name).exists()
+    state = json.loads((anki_inbox.HOME / "state.json").read_text())
+    state["seen"][name]["first"] = time.time() - anki_inbox.GRACE - 1
+    (anki_inbox.HOME / "state.json").write_text(json.dumps(state))
+    run()
+    assert names(root / "failed") == [name, f"{name}.error.md"]
+
+
+def test_cards_wait_while_anki_is_closed(box, anki, monkeypatch):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    monkeypatch.setattr(anki_inbox.Anki, "ready", lambda self: False)
+    run()
+    assert (root / "a.json").exists() and "importPackage" not in anki.calls
+
+
+def test_busy_anki_is_retried(box, anki):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    anki.errors["importPackage"] = "Close the affected editor"
+    for _ in range(anki_inbox.APKG_TRIES + 2):
+        run()
+    assert (root / "a.json").exists()
+    anki.errors.clear()
+    run()
+    assert names(root / "done") == ["a.json"]
+
+
+def test_failed_sync_is_retried_later_not_every_minute(box, anki):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    anki.errors["sync"] = "offline"
+    run()
+    run()
+    assert anki.calls.count("sync") == 1
+    state = json.loads((anki_inbox.HOME / "state.json").read_text())
+    state["sync_due"] = time.time() - 1
+    (anki_inbox.HOME / "state.json").write_text(json.dumps(state))
+    anki.errors.clear()
+    run()
+    assert anki.calls.count("sync") == 2
+    assert json.loads((anki_inbox.HOME / "state.json").read_text())["sync_due"] is None
+
+
+def test_idle_run_leaves_anki_alone(box, anki):
+    root, run = box
+    run()  # writes the first index
+    anki.calls.clear()
+    run()
+    assert anki.calls == []
+
+
+def test_missing_folder_is_reported(box):
+    root, run = box
+    root.rmdir()
+    assert "No such file" in run()["problem"] or "cannot find" in run()["problem"]
+
+
+def test_deleted_decks_leave_the_index(box, anki):
+    root, run = box
+    (root / "index").mkdir()
+    (root / "index/deck Old.md").write_text("# Old")
+    run()
+    assert names(root / "index") == ["anki-index.md", "deck Net - BGP.md"]
+
+
+def test_macos_background_job(tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(command, **options):
+        commands.append(command[:2])
+        return anki_inbox.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(anki_inbox, "HOME", tmp_path)
+    monkeypatch.setattr(anki_inbox, "PLIST", tmp_path / "LaunchAgents/job.plist")
+    monkeypatch.setattr(anki_inbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(anki_inbox.os, "getuid", lambda: 501, raising=False)
+    anki_inbox.install_schedule()
+    job = anki_inbox.plistlib.loads(anki_inbox.PLIST.read_bytes())
+    assert job["StartInterval"] == 60
+    assert job["ProgramArguments"][1:] == [str(tmp_path / "app/anki_inbox.py"), "run", "--quiet"]
+    assert commands == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]

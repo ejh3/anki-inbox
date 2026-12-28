@@ -1,0 +1,43 @@
+{
+  "deck": "Anki Inbox Starter",
+  "tags": ["starter"],
+  "cards": [
+    {
+      "type": "qa",
+      "front": "Why does recalling an answer strengthen memory more than rereading it?",
+      "back": "Retrieving a memory is itself what strengthens it",
+      "hint": "Think about what your brain has to do in each case",
+      "why": "Rereading feels easy because the answer is in front of you. Recall makes you rebuild it, and that effort is what makes it easier to find next time.",
+      "source": "Known as the testing effect"
+    },
+    {
+      "type": "type",
+      "front": "Type it: the default TCP port for HTTPS",
+      "back": "443"
+    },
+    {
+      "type": "reversed",
+      "front": "Leech",
+      "back": "An Anki card you keep failing, usually because it's badly worded",
+      "why": "Rewrite or split it. Drilling it as it is wastes time."
+    },
+    {
+      "type": "cloze",
+      "text": "TCP's handshake is {{c1::SYN}}, then {{c2::SYN-ACK}}, then {{c3::ACK}}.",
+      "extra": "Each card hides one step and shows its neighbours. That's easier to remember than \"list all three\"."
+    },
+    {
+      "type": "occlusion",
+      "title": "VXLAN over IPv4: name the hidden header",
+      "image": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 200\" font-family=\"sans-serif\" font-size=\"18\" text-anchor=\"middle\"><rect width=\"800\" height=\"200\" fill=\"#fff\"/><g stroke=\"#333\"><rect x=\"20\" y=\"50\" width=\"140\" height=\"90\" fill=\"#cfe0f5\"/><rect x=\"160\" y=\"50\" width=\"130\" height=\"90\" fill=\"#d7ecd2\"/><rect x=\"290\" y=\"50\" width=\"110\" height=\"90\" fill=\"#f6e3c4\"/><rect x=\"400\" y=\"50\" width=\"120\" height=\"90\" fill=\"#ead6f0\"/><rect x=\"520\" y=\"50\" width=\"260\" height=\"90\" fill=\"#eee\"/></g><text x=\"90\" y=\"101\">Outer Ethernet</text><text x=\"225\" y=\"101\">Outer IPv4</text><text x=\"345\" y=\"101\">Outer UDP</text><text x=\"460\" y=\"101\">VXLAN</text><text x=\"650\" y=\"101\">Original Ethernet frame</text><g font-size=\"15\" fill=\"#555\"><text x=\"90\" y=\"165\">14 bytes</text><text x=\"225\" y=\"165\">20 bytes</text><text x=\"345\" y=\"165\">8 bytes</text><text x=\"460\" y=\"165\">8 bytes</text></g></svg>",
+      "masks": [
+        {"x": 22, "y": 52, "w": 136, "h": 86},
+        {"x": 162, "y": 52, "w": 126, "h": 86},
+        {"x": 292, "y": 52, "w": 106, "h": 86},
+        {"x": 402, "y": 52, "w": 116, "h": 86}
+      ],
+      "extra": "14 + 20 + 8 + 8 = 50 bytes of overhead",
+      "source": "RFC 7348"
+    }
+  ]
+}

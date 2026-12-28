@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""Import cards from a synced "Anki Inbox" folder into desktop Anki.
+
+  setup      create the folders, import the starter deck and run every minute (macOS)
+  run        check the inbox once; this is what the schedule runs
+  status     show whether each part is working
+  index      rewrite the index of your existing cards now
+  build      turn a cards.json file into an .apkg you can import by hand
+  uninstall  stop the schedule; keeps your cards and the inbox folder
+
+Needs Python 3.9 or later and the AnkiConnect add-on. Nothing else.
+"""
+
+import argparse
+import html
+import json
+import logging
+import logging.handlers
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ankideck  # noqa: E402
+
+HOME = Path(os.environ.get("ANKI_INBOX_HOME", Path.home() / ".anki-inbox"))
+LABEL = "com.anki-inbox.watcher"
+PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+FOLDER = "Anki Inbox"
+
+GRACE = 5 * 60            # how long an unreadable file may still be syncing
+INDEX_EVERY = 6 * 3600    # refresh review stats this often while Anki is open
+SYNC_RETRY = 3600         # a failed sync may have shown a dialog, so don't nag
+APKG_TRIES = 5
+NOTES_PER_FILE = 400
+HARD_LAPSES = 4
+
+log = logging.getLogger("anki-inbox")
+
+
+class AnkiError(Exception):
+    """Anki answered, but refused."""
+
+
+class AnkiUnreachable(Exception):
+    """Anki is closed, busy, or AnkiConnect isn't installed."""
+
+
+class SetupError(Exception):
+    """Something the person has to fix."""
+
+
+# ---------- settings, state, small helpers ----------
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False), "utf-8")
+    os.replace(temporary, path)
+
+
+def load_config():
+    config = read_json(HOME / "config.json", None)
+    if not config:
+        raise SetupError("Not set up yet. Run: python3 laptop/anki_inbox.py setup")
+    return config
+
+
+def write_if_changed(path, text):
+    """Write in place: replacing the file could give it a new ID in Google Drive."""
+    try:
+        if path.read_text("utf-8") == text:
+            return
+    except (OSError, ValueError):
+        pass
+    path.write_text(text, "utf-8")
+
+
+def stamp(seconds=None):
+    moment = datetime.fromtimestamp(seconds) if seconds else datetime.now()
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def start_logging(quiet=False):
+    HOME.mkdir(parents=True, exist_ok=True)
+    handlers = [logging.handlers.RotatingFileHandler(
+        HOME / "anki-inbox.log", maxBytes=500_000, backupCount=1, encoding="utf-8")]
+    if not quiet:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S", handlers=handlers)
+
+
+# ---------- Anki ----------
+
+class Anki:
+    """A client for the AnkiConnect add-on (its version 6 API)."""
+
+    def __init__(self, config):
+        self.url = config.get("url", "http://127.0.0.1:8765")
+        self.key = config.get("api_key")
+        # Never send these requests through a system proxy.
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(self, action, timeout=120, **params):
+        body = {"action": action, "version": 6, "params": params}
+        if self.key:
+            body["key"] = self.key
+        request = urllib.request.Request(
+            self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            with self.opener.open(request, timeout=timeout) as response:
+                answer = json.loads(response.read())
+        except (OSError, ValueError) as error:
+            raise AnkiUnreachable(str(error))
+        if answer.get("error"):
+            raise AnkiError(str(answer["error"]))
+        return answer.get("result")
+
+    def ready(self):
+        """True once AnkiConnect answers and a profile's collection is open."""
+        try:
+            self.call("deckNames", timeout=5)
+            return True
+        except (AnkiUnreachable, AnkiError):
+            return False
+
+
+def launch_anki():
+    if sys.platform == "darwin":
+        command = ["open", "-g", "-a", "Anki"]
+    elif os.name == "nt":
+        command = [str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Anki/anki.exe")]
+    else:
+        command = ["anki"]
+    try:
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return True
+    except OSError as error:
+        log.info("Couldn't start Anki: %s", error)
+        return False
+
+
+def ensure_anki(anki, config, wait=90):
+    if anki.ready():
+        return True
+    if not config.get("launch_anki", True) or not launch_anki():
+        return False
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(3)
+        if anki.ready():
+            return True
+    return False
+
+
+# ---------- inbox ----------
+
+def inbox_files(root):
+    """Files waiting to be imported, oldest first."""
+    waiting = []
+    for path in root.iterdir():
+        name = path.name.lower()
+        if path.is_file() and not name.startswith((".", "~")) and name != "desktop.ini":
+            waiting.append(path)
+    return sorted(waiting, key=lambda path: (path.stat().st_mtime, path.name))
+
+
+def move(path, folder):
+    folder.mkdir(exist_ok=True)
+    target = folder / path.name
+    if target.exists():
+        target = folder / f"{path.stem}-{int(time.time() * 1000)}{path.suffix}"
+    shutil.move(str(path), str(target))
+    return target
+
+
+def reject(root, path, problems):
+    """Move a bad file to failed/, beside a note that the next chat can read."""
+    target = move(path, root / "failed")
+    reason = "\n".join(f"- {problem}" for problem in problems)
+    target.with_name(target.name + ".error.md").write_text(
+        f"# {path.name} wasn't imported ({stamp()})\n\n{reason}\n\n"
+        "No cards from this file were added. Fix it and save it to the inbox as a new file.\n",
+        "utf-8")
+    log.info("Rejected %s:\n%s", path.name, reason)
+
+
+class NotReady(Exception):
+    """The file can't be read yet. It may still be syncing."""
+
+
+def prepare(path, folder):
+    """Return (.apkg path, notes, or None for a ready-made deck)."""
+    suffix = path.suffix.lower()
+    if suffix == ".apkg":
+        try:
+            with zipfile.ZipFile(path) as package:
+                broken = package.testzip()
+        except zipfile.BadZipFile as error:
+            raise NotReady(f"not a valid Anki deck: {error}")
+        if broken:
+            raise NotReady(f"damaged Anki deck: {broken}")
+        # Anki gets a local copy, so it never needs access to the synced folder.
+        copy = Path(folder) / "deck.apkg"
+        shutil.copyfile(path, copy)
+        return copy, None
+    if suffix not in (".json", ".txt"):
+        raise ankideck.SpecError([
+            f"{path.suffix or 'This'} files can't be imported. Save cards as a plain .json file"
+            " (not a Google Doc), or an .apkg deck."])
+    try:
+        spec = json.loads(path.read_text("utf-8-sig"))
+    except ValueError as error:
+        raise NotReady(f"not valid JSON: {error}")
+    deck = Path(folder) / "deck.apkg"
+    return deck, ankideck.build(spec, deck)
+
+
+def import_file(root, path, anki, config, state):
+    """Try one file. Returns True if its cards are now in Anki."""
+    seen = state["seen"].setdefault(path.name, {"first": time.time(), "tries": 0})
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            deck, notes = prepare(path, folder)
+        except NotReady as error:
+            if time.time() - seen["first"] > GRACE:
+                reject(root, path, [str(error)])
+            return False
+        except ankideck.SpecError as error:
+            reject(root, path, error.problems)
+            return False
+        if not ensure_anki(anki, config):
+            raise AnkiUnreachable("Anki isn't open, or AnkiConnect isn't installed")
+        try:
+            if anki.call("importPackage", path=str(deck), timeout=300) is False:
+                raise AnkiError("Anki couldn't import the deck")
+        except AnkiError as error:
+            seen["tries"] += 1
+            # Decks built here are sound, so Anki is just busy. Others may be broken.
+            if notes is None and seen["tries"] >= APKG_TRIES:
+                reject(root, path, [f"Anki refused the deck: {error}"])
+            else:
+                log.info("Anki didn't accept %s yet, will retry: %s", path.name, error)
+            return False
+    move(path, root / "done")
+    count = f"{len(notes)} notes" if notes is not None else "an .apkg deck"
+    decks = ", ".join(sorted({note["deck"] for note in notes})) if notes else ""
+    state["imports"] = ([{"at": stamp(), "file": path.name, "what": count, "decks": decks}]
+                        + state["imports"])[:20]
+    log.info("Imported %s from %s", count, path.name)
+    return True
+
+
+def sync(anki, state):
+    try:
+        anki.call("sync", timeout=900)
+        state["sync_due"] = None
+        log.info("Synced with AnkiWeb")
+        return True
+    except (AnkiError, AnkiUnreachable) as error:
+        state["sync_due"] = time.time() + SYNC_RETRY
+        log.info("Cards are in Anki, but syncing failed; will retry in an hour: %s", error)
+        return False
+
+
+# ---------- index ----------
+
+def plain(value, limit=200):
+    value = re.sub(r'<img[^>]*src="?([^">\s]+)[^>]*>', r"[image \1]", value)
+    value = re.sub(r"<(style|script)\b.*?</\1>", " ", value, flags=re.S | re.I)
+    value = html.unescape(re.sub(r"<[^>]+>", " ", value))
+    value = re.sub(r"\s+", " ", value).strip()
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
+
+def note_line(note, lapses, suspended):
+    fields = sorted(note["fields"].items(), key=lambda item: item[1]["order"])
+    if any("image-occlusion:" in item[1]["value"] for item in fields):
+        fields = [item for item in fields if "image-occlusion:" not in item[1]["value"]]
+    text = " | ".join(filter(None, (plain(field["value"]) for _, field in fields[:3])))
+    notes = [note["modelName"]]
+    if note["tags"]:
+        notes.append(" ".join("#" + tag for tag in note["tags"] if tag != ankideck.TAG) or None)
+    if lapses:
+        notes.append(f"lapses {lapses}+")
+    if suspended:
+        notes.append("suspended")
+    return f"- {text} [{'; '.join(filter(None, notes))}]"
+
+
+def chunks(items, size=500):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def write_index(root, anki, state):
+    """List every note as text, so that any chat can see what's already there."""
+    note_ids = sorted(anki.call("findNotes", query="deck:*"))
+    notes, deck_of = [], {}
+    for batch in chunks(note_ids):
+        found = [note for note in anki.call("notesInfo", notes=batch) if note.get("cards")]
+        notes += found
+        by_deck = anki.call("getDecks", cards=[note["cards"][0] for note in found]) if found else {}
+        for deck, cards in by_deck.items():
+            deck_of.update(dict.fromkeys(cards, deck))
+    lapses = {}
+    for threshold in (1, 2, HARD_LAPSES, 8, 16):
+        for card in anki.call("findCards", query=f"prop:lapses>={threshold}"):
+            lapses[card] = threshold
+    suspended = set(anki.call("findCards", query="is:suspended"))
+
+    decks, hard, tags = {}, [], {}
+    for note in notes:
+        worst = max((lapses.get(card, 0) for card in note["cards"]), default=0)
+        line = note_line(note, worst, all(card in suspended for card in note["cards"]))
+        deck = deck_of.get(note["cards"][0], "Unknown")
+        decks.setdefault(deck, []).append(line)
+        if worst >= HARD_LAPSES:
+            hard.append((worst, f"{line} (deck: {deck})"))
+        for tag in note["tags"]:
+            tags[tag] = tags.get(tag, 0) + 1
+
+    folder = root / "index"
+    folder.mkdir(exist_ok=True)
+    listing, written = [], {"anki-index.md"}
+    for deck in sorted(decks, key=str.casefold):
+        lines = decks[deck]
+        base = "deck " + re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", deck.replace("::", " - "))[:100]
+        parts = list(chunks(lines, NOTES_PER_FILE))
+        names = []
+        for number, part in enumerate(parts, 1):
+            name = f"{base}{f' ({number} of {len(parts)})' if len(parts) > 1 else ''}.md"
+            while name.casefold() in {other.casefold() for other in written}:
+                name = name[:-3] + "_.md"
+            written.add(name)
+            names.append(name)
+            write_if_changed(folder / name, f"# {deck}\n\n" + "\n".join(part) + "\n")
+        listing.append(f"- {deck}: {len(lines)} notes, in {', '.join(f'`{n}`' for n in names)}")
+    for old in folder.glob("deck *.md"):
+        if old.name not in written:
+            old.unlink()
+
+    hard.sort(key=lambda item: -item[0])
+    common = sorted(tags.items(), key=lambda item: (-item[1], item[0]))[:60]
+    recent = [f"- {item['at']}: {item['what']} from `{item['file']}`"
+              + (f" into {item['decks']}" if item["decks"] else "") for item in state["imports"]]
+    failed = root / "failed"
+    failures = sorted(p.name for p in failed.glob("*.error.md")) if failed.exists() else []
+    sections = [
+        ("Decks", listing), ("Recent imports", recent),
+        ("Failed imports (reasons are in `failed/`)", [f"- `{name}`" for name in failures[-20:]]),
+        (f"Hardest cards (failed {HARD_LAPSES} or more times)", [line for _, line in hard[:40]]),
+        ("Common tags", ["- " + ", ".join(f"{tag} ({count})" for tag, count in common)] if common else []),
+    ]
+    text = (f"# What's in Anki\n\nUpdated {stamp()}. {len(notes)} notes in {len(decks)} decks. "
+            "Written automatically, so edits here are overwritten. "
+            "Each line in a deck file is one note: its first fields, then its type, tags and stats.\n")
+    for title, lines in sections:
+        text += f"\n## {title}\n\n" + ("\n".join(lines) or "None") + "\n"
+    (folder / "anki-index.md").write_text(text, "utf-8")
+    state["indexed"] = time.time()
+    log.info("Indexed %d notes in %d decks", len(notes), len(decks))
+
+
+# ---------- run ----------
+
+def run_once(config):
+    root = Path(config["root"])
+    state = {"seen": {}, "imports": [], "sync_due": None, "indexed": 0,
+             **read_json(HOME / "state.json", {})}
+    anki = Anki(config)
+    try:
+        waiting = inbox_files(root)
+        state["seen"] = {path.name: state["seen"][path.name]
+                         for path in waiting if path.name in state["seen"]}
+        before = len(list((root / "failed").glob("*.error.md")))
+        imported = False
+        for path in waiting:
+            try:
+                imported |= import_file(root, path, anki, config, state)
+            except AnkiUnreachable as error:
+                log.info("%d file(s) waiting: %s", len(waiting), error)
+                break
+        rejected = len(list((root / "failed").glob("*.error.md"))) != before
+
+        due = state["sync_due"]
+        if imported or (due and time.time() >= due and anki.ready()):
+            sync(anki, state)
+        stale = time.time() - state["indexed"] > INDEX_EVERY
+        if imported or ((rejected or stale) and anki.ready()):
+            try:
+                write_index(root, anki, state)
+            except (AnkiError, AnkiUnreachable) as error:
+                state["indexed"] = 0  # try again next minute
+                log.info("Couldn't update the index, will retry: %s", error)
+        state["problem"] = None
+    except OSError as error:
+        state["problem"] = f"{stamp()}: {error}"
+        log.info("Can't use the inbox folder: %s", error)
+    finally:
+        state["last_run"] = time.time()
+        write_json(HOME / "state.json", state)
+    return state
+
+
+def locked_run(config):
+    """Run once, unless another run (such as a slow sync) is still going."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / "lock", "w") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log.info("Another run is still going")
+            return None
+        return run_once(config)
+
+
+# ---------- setup ----------
+
+def find_drive():
+    """Google Drive for desktop's My Drive folder."""
+    home = Path.home()
+    found = [path / "My Drive" for path in sorted((home / "Library/CloudStorage").glob("GoogleDrive-*"))]
+    found += [home / "My Drive", home / "Google Drive/My Drive", Path("G:/My Drive")]
+    found = [path for path in found if path.is_dir()]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise SetupError("Found more than one Google Drive. Pick one with --folder:\n"
+                         + "\n".join(f'  --folder "{path / FOLDER}"' for path in found))
+    raise SetupError("Couldn't find Google Drive. Install Google Drive for desktop and sign in, or "
+                     f'pass any synced folder: --folder "/path/to/{FOLDER}"')
+
+
+def install_schedule():
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    PLIST.write_bytes(plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [sys.executable, str(HOME / "app/anki_inbox.py"), "run", "--quiet"],
+        "StartInterval": 60,
+        "RunAtLoad": True,
+        "StandardErrorPath": str(HOME / "launchd-errors.log"),
+    }))
+    target = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", f"{target}/{LABEL}"], capture_output=True)
+    result = subprocess.run(["launchctl", "bootstrap", target, str(PLIST)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise SetupError(f"macOS refused the background job: {result.stderr.strip()}")
+
+
+def setup(args):
+    root = Path(args.folder).expanduser().resolve() if args.folder else find_drive() / FOLDER
+    config = {**read_json(HOME / "config.json", {}), "root": str(root)}
+    anki = Anki(config)
+    if not anki.ready():
+        raise SetupError("Can't reach Anki. Open it, then install AnkiConnect: Tools > Add-ons > "
+                         "Get Add-ons, code 2055492159. Restart Anki and run setup again.")
+    for name in ("done", "failed", "index"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    source, app = Path(__file__).resolve().parent, HOME / "app"
+    if source != app.resolve():
+        app.mkdir(parents=True, exist_ok=True)
+        for name in ("anki_inbox.py", "ankideck.py"):
+            shutil.copyfile(source / name, app / name)
+    write_json(HOME / "config.json", config)
+    log.info("Inbox folder: %s", root)
+
+    state = {"seen": {}, "imports": [], "sync_due": None, "indexed": 0,
+             **read_json(HOME / "state.json", {})}
+    if not state.get("starter"):
+        starter = source.parent / "examples/starter.json"
+        # Pull in reviews from other devices before the note types force a full sync.
+        if not sync(anki, state):
+            if not args.no_sync:
+                raise SetupError("Anki couldn't sync with AnkiWeb. Sign in by clicking Sync in Anki, "
+                                 "then run setup again. If you don't use AnkiWeb, add --no-sync.")
+        log.info("\nAdding the starter deck. If Anki asks which way to sync, choose UPLOAD TO ANKIWEB.\n"
+                 "On your phone, sync afterwards and choose DOWNLOAD.\n")
+        with tempfile.TemporaryDirectory() as folder:
+            deck = Path(folder) / "starter.apkg"
+            ankideck.build(json.loads(starter.read_text("utf-8")), deck)
+            anki.call("importPackage", path=str(deck))
+        state["starter"] = True
+        write_json(HOME / "state.json", state)
+        if not args.no_sync:
+            sync(anki, state)
+    write_index(root, anki, state)
+    write_json(HOME / "state.json", state)
+
+    if sys.platform == "darwin":
+        install_schedule()
+        log.info("\nDone. The inbox is checked every minute. If macOS asks to let Python access files "
+                 "in Google Drive, allow it. Check with: python3 laptop/anki_inbox.py status")
+    else:
+        log.info("\nDone. Now schedule this to run every minute (see the README):\n  %s %s run --quiet",
+                 sys.executable, app / "anki_inbox.py")
+
+
+def status(config):
+    root = Path(config["root"])
+    state = read_json(HOME / "state.json", {})
+    ok = True
+
+    def show(good, text):
+        nonlocal ok
+        ok = ok and good
+        print(("OK    " if good else "FIX   ") + text)
+
+    try:
+        waiting = inbox_files(root)
+        show(True, f"Inbox folder: {root} ({len(waiting)} waiting)")
+    except OSError as error:
+        show(False, f"Can't read the inbox folder: {error}")
+    ready = Anki(config).ready()
+    show(ready, "Anki is open and AnkiConnect answers" if ready else
+         "Can't reach Anki. It may be closed (it's opened when cards arrive), or AnkiConnect is missing")
+    if sys.platform == "darwin":
+        loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                                capture_output=True).returncode == 0
+        show(loaded, "Background job is loaded" if loaded else "Background job isn't loaded. Run setup again")
+    last = state.get("last_run")
+    recent = bool(last) and time.time() - last < 300
+    show(recent, f"Last check: {stamp(last) if last else 'never'}")
+    if state.get("problem"):
+        show(False, f"Last check failed at {state['problem']}")
+    if state.get("sync_due"):
+        show(False, "The last AnkiWeb sync failed. Click Sync in Anki to see why")
+    failures = list((root / "failed").glob("*.error.md"))
+    if failures:
+        show(False, f"{len(failures)} rejected file(s), with reasons, in {root / 'failed'}")
+    for item in state.get("imports", [])[:3]:
+        print(f"      {item['at']}: {item['what']} from {item['file']}")
+    print(f"      Log: {HOME / 'anki-inbox.log'}")
+    return 0 if ok else 1
+
+
+def uninstall():
+    if sys.platform == "darwin":
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+        PLIST.unlink(missing_ok=True)
+    for name in ("app", "config.json", "state.json", "lock"):
+        path = HOME / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+    print(f"Removed. Your cards and inbox folder are untouched. Logs are still in {HOME}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    command = commands.add_parser("setup")
+    command.add_argument("--folder", help=f'inbox folder, if not "{FOLDER}" in Google Drive')
+    command.add_argument("--no-sync", action="store_true", help="for people who don't use AnkiWeb")
+    commands.add_parser("run").add_argument("--quiet", action="store_true", help="only write to the log file")
+    for name in ("status", "index", "uninstall"):
+        commands.add_parser(name)
+    command = commands.add_parser("build")
+    command.add_argument("spec", type=Path)
+    command.add_argument("deck", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "build":
+            notes = ankideck.build(json.loads(args.spec.read_text("utf-8-sig")), args.deck)
+            print(f"Wrote {len(notes)} notes to {args.deck}")
+        elif args.command == "uninstall":
+            uninstall()
+        elif args.command == "status":
+            return status(load_config())
+        else:
+            start_logging(quiet=getattr(args, "quiet", False))
+            if args.command == "setup":
+                setup(args)
+            elif args.command == "run":
+                locked_run(load_config())
+            else:
+                config = load_config()
+                state = {"imports": [], **read_json(HOME / "state.json", {})}
+                write_index(Path(config["root"]), Anki(config), state)
+                write_json(HOME / "state.json", state)
+    except (SetupError, AnkiError, AnkiUnreachable, ankideck.SpecError, OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
