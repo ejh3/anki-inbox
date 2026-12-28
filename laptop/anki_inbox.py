@@ -629,6 +629,9 @@ def install_schedule():
         "AssociatedBundleIdentifiers": [LABEL],
         "StartInterval": 60,
         "RunAtLoad": True,
+        # Let the job download files that Drive keeps online-only. Without this, reading
+        # one fails with "Resource deadlock avoided".
+        "MaterializeDatalessFiles": True,
         "StandardErrorPath": str(HOME / "launchd-errors.log"),
     }))
     target = f"gui/{os.getuid()}"
@@ -663,7 +666,7 @@ def setup(args):
     state = load_state()
     if not state.get("starter"):
         starter = source.parent / "examples/starter.json"
-        # Pull in reviews from other devices before the note types force a full sync.
+        # Pull in reviews from other devices, in case the new note types need a full sync.
         if not sync(anki, state):
             if not args.no_sync:
                 raise SetupError("Anki couldn't sync with AnkiWeb. Sign in by clicking Sync in Anki, "

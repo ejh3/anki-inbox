@@ -195,6 +195,7 @@ def test_macos_background_job(tmp_path, monkeypatch):
     anki_inbox.install_schedule()
     job = anki_inbox.plistlib.loads(anki_inbox.PLIST.read_bytes())
     assert job["StartInterval"] == 60
+    assert job["MaterializeDatalessFiles"] is True  # or online-only files can't be read
     assert job["ProgramArguments"] == [str(tmp_path / "Anki Inbox")]
     assert anki_inbox.shlex.split((tmp_path / "app/run.sh").read_text("utf-8").splitlines()[1]) == [
         "exec", "/usr/bin/python3", str(tmp_path / "app/anki_inbox.py"), "run", "--quiet"]

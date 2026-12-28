@@ -37,7 +37,7 @@ You need a Mac, [Anki](https://apps.ankiweb.net), a free [AnkiWeb](https://ankiw
 ### 1. Your computer
 
 1. In Anki, open **Tools > Add-ons > Get Add-ons** and enter `2055492159` to install [AnkiConnect](https://ankiweb.net/shared/info/2055492159). Restart Anki.
-2. Sync Anki on **every** device, so no reviews are left behind. The next step makes Anki do a one-time full sync, which replaces what's on your other devices.
+2. Sync Anki on **every** device, so no reviews are left behind. Setup adds new note types, and some versions of Anki then need a one-time full sync, which replaces what's on your other devices.
 3. With Anki open, run:
 
    ```sh
@@ -47,8 +47,7 @@ You need a Mac, [Anki](https://apps.ankiweb.net), a free [AnkiWeb](https://ankiw
    ```
 
 4. This adds a five-note starter deck, with one of each card type. If Anki asks which way to sync, choose **Upload to AnkiWeb**.
-5. Sync your phone and choose **Download from AnkiWeb**. Look through the starter deck there, then delete it if you like.
-6. In Finder, right-click `Anki Inbox` in Google Drive and choose **Available offline**.
+5. Sync your phone. If it asks, choose **Download from AnkiWeb**. Look through the starter deck there, then delete it if you like.
 
 macOS says that "Anki Inbox" can run in the background. That's this script. If macOS asks whether Anki Inbox can access files in Google Drive, allow it. Then check that everything works:
 
