@@ -2,6 +2,7 @@
 
 import copy
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -46,6 +47,19 @@ def test_every_problem_is_listed():
     with pytest.raises(ankideck.SpecError) as caught:
         ankideck.parse({"cards": [{"front": "q"}, {"front": "q", "back": "a"}, 7]})
     assert len(caught.value.problems) == 3
+
+
+def test_command_line_check(tmp_path):
+    def check(text):
+        (tmp_path / "cards.json").write_text(text, "utf-8")
+        done = subprocess.run([sys.executable, str(ROOT / "laptop/ankideck.py"), str(tmp_path / "cards.json")],
+                              capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    assert check(json.dumps(STARTER)) == (0, "OK: 5 notes, 11 cards\n")
+    code, output = check('{"deck": "D", "cards": [{"front": "q"}]}')
+    assert code == 1 and "card 1: missing back" in output
+    assert check('{"deck": ')[0] == 1
 
 
 def test_same_question_keeps_its_id():

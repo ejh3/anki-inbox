@@ -85,12 +85,27 @@ def test_cards_are_imported_synced_and_indexed(box, anki):
 
 def test_bad_cards_are_rejected_with_reasons_and_others_still_import(box, anki):
     root, run = box
-    (root / "bad.json").write_text('{"deck": "Net", "cards": [{"front": "Q"}]}')
+    (root / "bad.json").write_text('{"deck": "Net", "cards": [{"front": "Q"}]}')  # nothing usable
     (root / "good.json").write_text(CARDS)
     run()
     assert names(root / "failed") == ["bad.json", "bad.json.error.md"]
     assert "card 1: missing back" in (root / "failed/bad.json.error.md").read_text("utf-8")
     assert names(root / "done") == ["good.json"]
+
+
+def test_good_cards_import_when_others_in_the_file_are_bad(box, anki):
+    root, run = box
+    cards = [{"front": "Q1"}, {"front": "Q2", "back": "A"}, {"front": "Q2", "back": "B"}]
+    (root / "mix.json").write_text(json.dumps({"deck": "Net", "tags": ["t"], "cards": cards}))
+    run()
+    assert names(root / "done") == ["mix.json"]
+    assert names(root / "failed") == ["mix-rejected.json", "mix-rejected.json.error.md"]
+    left = json.loads((root / "failed/mix-rejected.json").read_text("utf-8"))
+    assert left == {"deck": "Net", "tags": ["t"], "cards": [cards[0], cards[2]]}
+    note = (root / "failed/mix-rejected.json.error.md").read_text("utf-8")
+    assert "2 of 3 cards" in note and "card 1: missing back" in note and "card 2: asks the same" in note
+    overview = (root / "index/anki-index.md").read_text("utf-8")
+    assert "1 notes (2 rejected) from `mix.json`" in overview and "mix-rejected.json.error.md" in overview
 
 
 @pytest.mark.parametrize("name", ["half.json", "half.apkg"])

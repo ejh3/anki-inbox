@@ -5,13 +5,13 @@ description: Makes Anki flashcards and adds them to the user's collection throug
 
 # Anki cards
 
-Cards reach Anki through a Google Drive folder called `Anki Inbox`. You save one JSON file there. The user's computer imports it within a minute or two, syncs Anki, and updates a text index of the whole collection. You never build a deck file or run code.
+Cards reach Anki through a Google Drive folder called `Anki Inbox`. You save one JSON file there. The user's computer imports it within a minute or two, syncs Anki, and updates a text index of the whole collection. You never build a deck file.
 
 ```
 Anki Inbox/          save new card files here
   index/             what's already in Anki: anki-index.md, plus one file per deck
   done/              imported files
-  failed/            rejected files, each with a .error.md giving the reasons
+  failed/            rejected files or cards, each with a .error.md giving the reasons
 ```
 
 ## Steps
@@ -19,18 +19,37 @@ Anki Inbox/          save new card files here
 1. **Look at what's there.** Search Drive for the title `anki-index` and read `anki-index.md`. Then read the file of each deck close to the topic. If no deck name matches, search Drive's full text for the topic. Also list the files directly in `Anki Inbox`: those are waiting to be imported and aren't in the index yet. Drive may show the text with extra backslashes; ignore them.
 2. **Plan.** Skip facts that already have a card, even one worded differently. Fill gaps, match the deck names and tags in use, and add a contrast card where a new fact is easy to confuse with an existing one.
 3. **Check facts** you aren't sure of before putting them on a card. A wrong card gets memorized.
-4. **Save the file** in the `Anki Inbox` folder itself, not a subfolder:
+4. **Check the file, if you can run code.** Otherwise reread it against the format below. The user's computer runs this same check, so fix everything it reports. If the download is blocked, skip it.
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/ejh3/anki-inbox/main/laptop/ankideck.py
+   python3 ankideck.py cards.json
+   ```
+5. **Save the file**, exactly as checked, in the `Anki Inbox` folder itself, not a subfolder:
    - title: `YYYYMMDD-HHMM-topic.json`
    - content type: `application/json`, as text, with conversion to Google Docs turned **off**
-5. **Tell the user** which cards you added, briefly, and that they'll appear once their computer has synced. Say "saved to the inbox", not "imported": you can't see the import happen.
+6. **Tell the user** which cards you added, briefly, and that they'll appear once their computer has synced. Say "saved to the inbox", not "imported", until you've seen the result.
+7. **Look for the result later.** You aren't told when a file is rejected. If you can schedule a message to yourself, check once after 30 minutes. Otherwise check the next time the user writes in this chat. See below.
 
 When the user asks for cards, save them without asking for approval first. Ask only if you can't tell what they want to learn.
+
+## Did it work?
+
+Search Drive for the file's title without `.json`, and see which folder it's in:
+
+| Where | Meaning |
+|---|---|
+| `done/` only | Every card was imported. Mention it only if the user asked |
+| `done/`, plus `…-rejected.json` in `failed/` | The good cards were imported. The bad ones are in the rejected file |
+| `failed/` | Nothing was imported |
+| Still in `Anki Inbox` | Not imported yet. The computer may be asleep. If it's been over a day, tell the user |
+
+For anything in `failed/`, read the `.error.md` beside it, fix those cards and save **only those** as a new file, with a new title. Then tell the user what went wrong in one line. If the same card fails twice, stop and show the user.
 
 If something is missing:
 - **No Drive access, or it can't save files:** give the user the JSON as a file and ask them to put it in `Anki Inbox`.
 - **No `Anki Inbox` folder:** the computer side isn't set up. Say so, and don't create the folder.
 - **No index, or an old one:** say you couldn't check for existing cards, then carry on. A card that asks exactly the same question updates the old one instead of duplicating it.
-- **A recent failure in `failed/`:** read its `.error.md`, fix the cards and save them as a new file.
+- **A recent failure from another chat,** listed in the index: check that a later file didn't already fix it, then offer to fix it.
 
 ## What makes a good card
 
@@ -77,7 +96,7 @@ Anki is for keeping what the user has already learned, so make cards from what t
 - Math: `\(…\)` inline and `\[…\]` on its own line. In JSON, double each backslash: `"\\(x^2\\)"`.
 - **Cloze:** each number makes one card, and gaps that share a number are hidden together. `{{c1::answer::hint}}` shows a hint in the gap. Put a space between `}}` pairs in math.
 - **Same question, same card:** saving a card again with the same type and question (or same cloze text or `title`) updates its answer and keeps its review history.
-- One bad card rejects the whole file, so check the JSON before saving. At most 300 cards per file.
+- A bad card is set aside and the others are imported, but broken JSON or an unknown top-level field rejects the whole file. At most 300 cards per file.
 
 ### Image occlusion
 

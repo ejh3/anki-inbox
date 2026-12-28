@@ -223,16 +223,39 @@ def move(path, folder):
     return target
 
 
-def reject(root, path, problems):
-    """Move a bad file to failed/, beside a note that the next chat can read."""
-    target = move(path, root / "failed")
+def explain(target, title, problems, advice):
+    """Leave a note beside a rejected file, for a chat to read."""
     reason = "\n".join(f"- {problem}" for problem in problems)
     target.with_name(target.name + ".error.md").write_text(
-        f"# {path.name} wasn't imported ({stamp()})\n\n{reason}\n\n"
-        "No cards from this file were added. Fix it and save it to the inbox as a new file.\n",
-        "utf-8")
+        f"# {title} ({stamp()})\n\n{reason}\n\n{advice}\n", "utf-8")
+    return reason
+
+
+def reject(root, path, problems):
+    """Move a file to failed/ with the reasons."""
+    target = move(path, root / "failed")
+    reason = explain(target, f"{path.name} wasn't imported", problems,
+                     "No cards from this file were added. Fix it and save it to the inbox as a new file.")
     log.info("Rejected %s:\n%s", path.name, reason)
     notify(f"{path.name} wasn't imported. The reason is in the failed folder.")
+
+
+def set_aside(root, path, spec, bad):
+    """Save just the bad cards to failed/, when the rest of their file was imported."""
+    folder = root / "failed"
+    folder.mkdir(exist_ok=True)
+    target = folder / f"{path.stem}-rejected.json"
+    # Renumbered to match the new file, which holds only these cards.
+    problems = [f"card {index}: {problem.split(': ', 1)[1]}"
+                for index, problem in enumerate(bad.values(), 1)]
+    cards = [spec["cards"][number - 1] for number in bad]
+    target.write_text(json.dumps({**spec, "cards": cards}, indent=2), "utf-8")
+    reason = explain(target, f"{len(bad)} of {len(spec['cards'])} cards in {path.name} weren't imported",
+                     problems, f"The other cards were added. The ones listed here are in `{target.name}`. "
+                     "Fix them and save only them to the inbox as a new file.")
+    log.info("Set aside %d card(s) from %s:\n%s", len(bad), path.name, reason)
+    notify(f"{len(bad)} of {len(spec['cards'])} cards in {path.name} weren't imported. "
+           "The reasons are in the failed folder.")
 
 
 class NotReady(Exception):
@@ -240,7 +263,7 @@ class NotReady(Exception):
 
 
 def prepare(path, folder):
-    """Return (.apkg path, notes, or None for a ready-made deck)."""
+    """Return (.apkg path, notes, spec, bad cards). A ready-made deck has no notes or spec."""
     suffix = path.suffix.lower()
     if suffix == ".apkg":
         try:
@@ -253,7 +276,7 @@ def prepare(path, folder):
         # Anki gets a local copy, so it never needs access to the synced folder.
         copy = Path(folder) / "deck.apkg"
         shutil.copyfile(path, copy)
-        return copy, None
+        return copy, None, None, {}
     if suffix not in (".json", ".txt"):
         raise ankideck.SpecError([
             f"{path.suffix or 'This'} files can't be imported. Save cards as a plain .json file"
@@ -263,7 +286,11 @@ def prepare(path, folder):
     except ValueError as error:
         raise NotReady(f"not valid JSON: {error}")
     deck = Path(folder) / "deck.apkg"
-    return deck, ankideck.build(spec, deck)
+    notes, bad = ankideck.check(spec)
+    if not notes:
+        raise ankideck.SpecError(list(bad.values()))
+    ankideck.write_apkg(notes, deck)
+    return deck, notes, spec, bad
 
 
 def import_file(root, path, anki, config, state):
@@ -272,7 +299,7 @@ def import_file(root, path, anki, config, state):
     if not seen.get("imported"):
         with tempfile.TemporaryDirectory() as folder:
             try:
-                deck, notes = prepare(path, folder)
+                deck, notes, spec, bad = prepare(path, folder)
             except NotReady as error:
                 if time.time() - seen["first"] > GRACE:
                     reject(root, path, [str(error)])
@@ -301,7 +328,11 @@ def import_file(root, path, anki, config, state):
                     if seen["tries"] >= APKG_TRIES:
                         reject(root, path, ["Anki accepted the cards, but they aren't in the collection"])
                     return False
+        if bad:
+            set_aside(root, path, spec, bad)
         count = f"{len(notes)} notes" if notes is not None else "an .apkg deck"
+        if bad:
+            count += f" ({len(bad)} rejected)"
         decks = ", ".join(sorted({note["deck"] for note in notes})) if notes else ""
         state["imports"] = ([{"at": stamp(), "file": path.name, "what": count, "decks": decks}]
                             + state["imports"])[:20]

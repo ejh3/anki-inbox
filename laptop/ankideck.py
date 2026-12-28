@@ -2,6 +2,8 @@
 
 The note types and every note get permanent IDs, so importing the same card
 twice updates it instead of adding a copy. The format is described in skill/anki-cards/SKILL.md.
+
+To check a file without building anything:  python3 ankideck.py cards.json
 """
 
 import base64
@@ -13,6 +15,7 @@ import random
 import re
 import sqlite3
 import struct
+import sys
 import tempfile
 import time
 import zipfile
@@ -272,27 +275,39 @@ def _parse_card(card, spec):
     }
 
 
-def parse(spec):
-    """Check a spec and return its notes. Raises SpecError listing every problem."""
+def check(spec):
+    """Return (good notes, {card number: what's wrong with it}).
+
+    Raises SpecError if the problem is with the file as a whole.
+    """
     if not isinstance(spec, dict) or not isinstance(spec.get("cards"), list) or not spec["cards"]:
         raise SpecError(['The file must be an object with a non-empty "cards" list.'])
     unknown = sorted(set(spec) - {"deck", "tags", "source", "cards"})
     problems = [f"unknown top-level field(s): {', '.join(unknown)}"] if unknown else []
     if len(spec["cards"]) > MAX_CARDS:
         problems.append(f"more than {MAX_CARDS} cards in one file")
-    notes = {}
+    if problems:
+        raise SpecError(problems)
+    notes, bad = {}, {}
     for number, card in enumerate(spec["cards"], 1):
         try:
             note = _parse_card(card, spec)
         except ValueError as error:
-            problems.append(f"card {number}: {error}")
+            bad[number] = f"card {number}: {error}"
             continue
         if note["guid"] in notes:
-            problems.append(f"card {number}: asks the same question as an earlier card in this file")
-        notes[note["guid"]] = note
-    if problems:
-        raise SpecError(problems)
-    return list(notes.values())
+            bad[number] = f"card {number}: asks the same question as an earlier card in this file"
+        else:
+            notes[note["guid"]] = note
+    return list(notes.values()), bad
+
+
+def parse(spec):
+    """Return a spec's notes. Raises SpecError, listing every problem, if any card is bad."""
+    notes, bad = check(spec)
+    if bad:
+        raise SpecError(list(bad.values()))
+    return notes
 
 
 # ---------- .apkg writing ----------
@@ -422,3 +437,20 @@ def build(spec, path):
     notes = parse(spec)
     write_apkg(notes, path)
     return notes
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("Usage: python3 ankideck.py cards.json", file=sys.stderr)
+        return 2
+    try:
+        notes = parse(json.loads(Path(sys.argv[1]).read_text("utf-8-sig")))
+    except (OSError, ValueError, RecursionError) as error:
+        print(f"Not ready to save:\n{error}")
+        return 1
+    print(f"OK: {len(notes)} notes, {sum(len(note['ords']) for note in notes)} cards")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -25,7 +25,7 @@ There are two parts:
 
 - **Nothing on your computer is exposed to the internet.** It only reads a folder that Google Drive already syncs.
 - **Cards wait if your computer is off.** They're imported when it's back. If Anki is closed, the script opens it.
-- **Problems don't pass silently.** A bad file is set aside with the reason, never blocks the others, and shows a notification on macOS. Failed imports and syncs are retried.
+- **Problems don't pass silently.** Bad cards are set aside with the reason while the good ones import, and macOS shows a notification. The chat can read the reason and fix them. Failed imports and syncs are retried.
 - **The same question never becomes two cards.** Sending it again updates the answer and keeps your review history.
 - **It can only add cards, or update ones it made.** It never deletes cards or edits your own.
 - **Cards work on phones.** They use plain templates and Anki's built-in image occlusion, not add-ons.
@@ -82,9 +82,10 @@ Other things to ask:
 | `cloze` | Facts in context, sequences and lists |
 | `occlusion` | Parts of a diagram, which the AI can draw itself |
 
-The [starter file](examples/starter.json) has one of each. The [skill](skill/anki-cards/SKILL.md#file-format) describes the format. To make a deck by hand, without the inbox:
+The [starter file](examples/starter.json) has one of each. The [skill](skill/anki-cards/SKILL.md#file-format) describes the format. To check a file, or make a deck by hand without the inbox:
 
 ```sh
+python3 laptop/ankideck.py examples/starter.json
 python3 laptop/anki_inbox.py build examples/starter.json starter.apkg
 ```
 
@@ -97,7 +98,7 @@ Run `python3 laptop/anki_inbox.py status` first. The log is `~/.anki-inbox/anki-
 | `Operation not permitted` | macOS is blocking the script. In **System Settings > Privacy & Security > Files & Folders**, allow Python to use Google Drive. If it isn't listed, add the Python shown in `~/Library/LaunchAgents/com.anki-inbox.watcher.plist` under **Full Disk Access** |
 | Files stay in the inbox | Your computer is asleep, Anki has a dialog or editor open, or AnkiConnect is missing |
 | Cards are on your computer but not your phone | Click **Sync** in Anki to see why it failed, then sync your phone |
-| Files land in `failed/` | Each has an `.error.md` beside it with the reason. You can ask the AI to read it and fix the cards |
+| Files land in `failed/` | Each has an `.error.md` beside it with the reason. Ask any chat to "fix my failed Anki cards". A file ending in `-rejected.json` holds only the bad cards; the rest were imported |
 | "More than one Google Drive" | Run `setup --folder` with the path you want |
 
 To update, run `git pull`, then `setup` again. To remove it, run `python3 laptop/anki_inbox.py uninstall`. Your cards stay.
