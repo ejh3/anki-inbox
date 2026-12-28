@@ -67,6 +67,8 @@ python3 laptop/anki_inbox.py status
 
 > Make a few Anki cards about what we just discussed.
 
+The chat shows you the cards and saves them once you say OK. To skip the review, say "just add them".
+
 Other things to ask:
 
 - "What do I already have in Anki about BGP? What's missing?"

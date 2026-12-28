@@ -19,18 +19,19 @@ Anki Inbox/          save new card files here
 1. **Look at what's there.** Search Drive for the title `anki-index` and read `anki-index.md`. Then read the file of each deck close to the topic. If no deck name matches, search Drive's full text for the topic. Also list the files directly in `Anki Inbox`: those are waiting to be imported and aren't in the index yet. Drive may show the text with extra backslashes; ignore them.
 2. **Plan.** Skip facts that already have a card, even one worded differently. Fill gaps, match the deck names and tags in use, and add a contrast card where a new fact is easy to confuse with an existing one.
 3. **Check facts** you aren't sure of before putting them on a card. A wrong card gets memorized.
-4. **Check the file, if you can run code.** Otherwise reread it against the format below. The user's computer runs this same check, so fix everything it reports. If the download is blocked, skip it.
+4. **Show the user every card and wait for their OK.** Don't save anything yet. Number the cards and give the full text of each: front, back, and any hint, why or extra. Show clozes with the hidden parts in bold. For a diagram, show the picture if you can, and list what each mask hides. Name the deck, and mention anything you skipped because it already has a card. Then ask which to change or drop. If they ask for changes, show the changed cards again, unless they say to go ahead. Skip this step only if the user says to, such as "just add them".
+5. **Check the file, if you can run code.** Otherwise reread it against the format below. The user's computer runs this same check, so fix everything it reports. If the download is blocked, skip it.
    ```sh
    curl -fsSLO https://raw.githubusercontent.com/ejh3/anki-inbox/main/laptop/ankideck.py
    python3 ankideck.py cards.json
    ```
-5. **Save the file**, exactly as checked, in the `Anki Inbox` folder itself, not a subfolder:
+6. **Save the file**, exactly as checked, in the `Anki Inbox` folder itself, not a subfolder:
    - title: `YYYYMMDD-HHMM-topic.json`
    - content type: `application/json`, as text, with conversion to Google Docs turned **off**
-6. **Tell the user** which cards you added, briefly, and that they'll appear once their computer has synced. Say "saved to the inbox", not "imported", until you've seen the result.
-7. **Look for the result later.** You aren't told when a file is rejected. If you can schedule a message to yourself, check once after 30 minutes. Otherwise check the next time the user writes in this chat. See below.
+7. **Tell the user** how many cards you saved, and that they'll appear once their computer has synced. Say "saved to the inbox", not "imported", until you've seen the result.
+8. **Look for the result later.** You aren't told when a file is rejected. If you can schedule a message to yourself, check once after 30 minutes. Otherwise check the next time the user writes in this chat. See below.
 
-When the user asks for cards, save them without asking for approval first. Ask only if you can't tell what they want to learn.
+If the user approves only some cards, save only those. An OK covers the cards you showed, not later ones.
 
 ## Did it work?
 
@@ -43,7 +44,7 @@ Search Drive for the file's title without `.json`, and see which folder it's in:
 | `failed/` | Nothing was imported |
 | Still in `Anki Inbox` | Not imported yet. The computer may be asleep. If it's been over a day, tell the user |
 
-For anything in `failed/`, read the `.error.md` beside it, fix those cards and save **only those** as a new file, with a new title. Then tell the user what went wrong in one line. If the same card fails twice, stop and show the user.
+For anything in `failed/`, read the `.error.md` beside it, fix those cards and save **only those** as a new file, with a new title. If you only fixed the format, you don't need a new OK. If the wording or facts changed, show the user first. Then tell the user what went wrong in one line. If the same card fails twice, stop and show the user.
 
 If something is missing:
 - **No Drive access, or it can't save files:** give the user the JSON as a file and ask them to put it in `Anki Inbox`.
