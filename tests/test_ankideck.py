@@ -38,6 +38,10 @@ def test_mistakes_are_explained(card, message):
         one(**card)
 
 
+def test_control_characters_cannot_shift_fields():
+    assert one(front="a\x1fb", back="c")["fields"][:2] == ["ab", "c"]
+
+
 def test_every_problem_is_listed():
     with pytest.raises(ankideck.SpecError) as caught:
         ankideck.parse({"cards": [{"front": "q"}, {"front": "q", "back": "a"}, 7]})

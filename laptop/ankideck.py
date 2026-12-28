@@ -116,6 +116,8 @@ _KEYS = {  # kind -> (allowed, required)
                   ["title", "image", "masks"]),
 }
 
+_QA_KINDS = ("qa", "type", "reversed")
+
 _CLOZE = re.compile(r"\{\{c(\d+)::")
 _ACTIVE_HTML = re.compile(
     r"<\s*(script|iframe|object|embed|link|meta|base|form)\b|javascript:|<[^>]*\son\w+\s*=", re.I)
@@ -133,7 +135,8 @@ class SpecError(ValueError):
 
 def _text(value):
     """Fields are HTML. Plain newlines become <br>, except around <pre> blocks."""
-    value = str(value).strip()
+    # Anki separates fields with \x1f, so a stray control character would shift them.
+    value = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(value).replace("\r\n", "\n")).strip()
     return value if "<pre" in value.lower() else value.replace("\n", "<br>")
 
 
@@ -182,7 +185,7 @@ def _masks(masks, width, height, hide):
         try:
             x, y, w, h = (float(mask[key]) for key in "xywh")
             group = int(mask.get("group", number))
-        except (AttributeError, KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             raise ValueError(f"mask {number} needs numbers for x, y, w and h")
         if not (w > 0 and h > 0 and x >= 0 and y >= 0
                 and x + w <= width + 0.5 and y + h <= height + 0.5):
@@ -256,6 +259,10 @@ def _parse_card(card, spec):
     else:
         fields = [get("front"), get("back"), get("hint"), get("why"), source]
         ords, identity = list(range(len(NOTE_TYPES[kind][3]))), fields[0]
+
+    for name, value in (("question", identity), ("answer", fields[1])):
+        if not re.sub(r"<(?!img\b)[^>]*>|&nbsp;|\s", "", value) and (name == "question" or kind in _QA_KINDS):
+            raise ValueError(f"the {name} is blank")
 
     tags = _tag_list(spec.get("tags") or []) + _tag_list(card.get("tags") or [])
     return {

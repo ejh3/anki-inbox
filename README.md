@@ -25,6 +25,7 @@ There are two parts:
 
 - **Nothing on your computer is exposed to the internet.** It only reads a folder that Google Drive already syncs.
 - **Cards wait if your computer is off.** They're imported when it's back. If Anki is closed, the script opens it.
+- **Problems don't pass silently.** A bad file is set aside with the reason, never blocks the others, and shows a notification on macOS. Failed imports and syncs are retried.
 - **The same question never becomes two cards.** Sending it again updates the answer and keeps your review history.
 - **It can only add cards, or update ones it made.** It never deletes cards or edits your own.
 - **Cards work on phones.** They use plain templates and Anki's built-in image occlusion, not add-ons.

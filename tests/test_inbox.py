@@ -18,7 +18,7 @@ CARDS = json.dumps({"deck": "Net", "cards": [{"front": "Q", "back": "A"}]})
 
 class FakeAnki:
     def __init__(self):
-        self.calls, self.errors = [], {}
+        self.calls, self.errors, self.found = [], {}, [1]
         self.note = {"noteId": 1, "cards": [10], "tags": ["net", "anki-inbox"], "modelName": "Basic",
                      "fields": {"Front": {"value": "<b>Q&amp;A</b>", "order": 0},
                                 "Back": {"value": "Yes", "order": 1}}}
@@ -43,7 +43,7 @@ class FakeAnki:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def answer(self, action, params):
-        return {"findNotes": [1], "notesInfo": [self.note], "getDecks": {"Net::BGP": [10]},
+        return {"findNotes": self.found, "notesInfo": [self.note], "getDecks": {"Net::BGP": [10]},
                 "importPackage": True, "deckNames": ["Net"],
                 "findCards": [10] if params.get("query") in ("prop:lapses>=1", "prop:lapses>=4") else [],
                 }.get(action)
@@ -153,7 +153,7 @@ def test_idle_run_leaves_anki_alone(box, anki):
 def test_missing_folder_is_reported(box):
     root, run = box
     root.rmdir()
-    assert "No such file" in run()["problem"] or "cannot find" in run()["problem"]
+    assert "FileNotFoundError" in run()["problem"]
 
 
 def test_deleted_decks_leave_the_index(box, anki):
@@ -173,6 +173,7 @@ def test_macos_background_job(tmp_path, monkeypatch):
 
     monkeypatch.setattr(anki_inbox, "HOME", tmp_path)
     monkeypatch.setattr(anki_inbox, "PLIST", tmp_path / "LaunchAgents/job.plist")
+    monkeypatch.setattr(anki_inbox, "lasting_python", lambda: "/usr/bin/python3")
     monkeypatch.setattr(anki_inbox.subprocess, "run", fake_run)
     monkeypatch.setattr(anki_inbox.os, "getuid", lambda: 501, raising=False)
     anki_inbox.install_schedule()
@@ -180,3 +181,91 @@ def test_macos_background_job(tmp_path, monkeypatch):
     assert job["StartInterval"] == 60
     assert job["ProgramArguments"][1:] == [str(tmp_path / "app/anki_inbox.py"), "run", "--quiet"]
     assert commands == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]
+
+
+@pytest.mark.parametrize("content", [
+    b"[" * 100_000,
+    b"null",
+    b'{"deck": 5, "cards": [{"front": "q", "back": "a"}]}',
+    b'{"deck": "D", "cards": {"front": "q"}}',
+    b'{"deck": "D", "cards": [{"front": "<br>", "back": "a"}]}',
+    b'{"deck": "D", "cards": [{"front": "\\ud800", "back": "a"}]}',
+    CARDS.encode("utf-16"),
+])
+def test_hostile_file_never_blocks_the_next_one(box, content):
+    root, run = box
+    (root / "a-bad.json").write_bytes(content)
+    (root / "b-good.json").write_text(CARDS)
+    run()
+    assert names(root / "done") == ["b-good.json"]
+
+
+def test_unreadable_file_waits_without_blocking(box, monkeypatch):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    (root / "b.json").write_text(CARDS)
+    prepare = anki_inbox.prepare
+
+    def offline(path, folder):
+        if path.name == "a.json":
+            raise OSError("Resource deadlock avoided")
+        return prepare(path, folder)
+
+    monkeypatch.setattr(anki_inbox, "prepare", offline)
+    run()
+    assert (root / "a.json").exists() and names(root / "done") == ["b.json"]
+
+
+@pytest.mark.parametrize("damaged", ["", "[]", '{"seen": null, "imports": 5}', '{"seen": {"a.json": 1}}'])
+def test_damaged_memory_is_forgotten(box, damaged):
+    root, run = box
+    anki_inbox.HOME.mkdir()
+    (anki_inbox.HOME / "state.json").write_text(damaged)
+    (root / "a.json").write_text(CARDS)
+    run()
+    assert names(root / "done") == ["a.json"]
+
+
+def test_crash_after_import_still_syncs_and_does_not_import_twice(box, anki, monkeypatch):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+
+    def crash(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(anki_inbox, "move", crash)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    assert "sync" not in anki.calls
+    run()
+    assert names(root / "done") == ["a.json"]
+    assert (anki.calls.count("importPackage"), anki.calls.count("sync")) == (1, 1)
+
+
+def test_cards_that_never_arrive_are_not_called_done(box, anki):
+    root, run = box
+    (root / "a.json").write_text(CARDS)
+    anki.found = []
+    for _ in range(anki_inbox.APKG_TRIES):
+        run()
+    assert names(root / "done") == []
+    assert names(root / "failed") == ["a.json", "a.json.error.md"]
+
+
+def test_only_one_run_at_a_time(box, monkeypatch):
+    root, run = box
+    inner = []
+    monkeypatch.setattr(anki_inbox, "run_once", lambda config: inner.append(anki_inbox.locked_run(config)))
+    run()
+    assert inner == [None]
+
+
+def test_problems_notify_once(box, monkeypatch):
+    root, run = box
+    said = []
+    monkeypatch.setattr(anki_inbox, "notify", said.append)
+    root.rmdir()
+    run()
+    run()
+    assert len(said) == 1
