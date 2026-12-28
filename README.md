@@ -59,7 +59,9 @@ python3 laptop/anki_inbox.py status
 
 **Claude:** Connect Google Drive in Claude's settings. Then add [`SKILL.md`](skill/anki-cards/SKILL.md) as a skill, by uploading the `skill/anki-cards` folder as a zip. It then works in every chat.
 
-**ChatGPT and others:** Give it the text of `SKILL.md`, as a skill or as project instructions. It needs to be able to *save files* to Google Drive, not just read them. This is untested. If it can't save files, it can still write the JSON for you to put in the folder.
+**ChatGPT:** Connect the Google Drive plugin. Then open **Plugins > Skills > Add > Create with editor** and paste in the text of `SKILL.md`. This was tested on the web with a Plus plan in December 2026; other plans and the mobile app haven't been tried. ChatGPT may not be able to download the card checker, in which case your computer still checks the cards when they arrive.
+
+**Other AIs:** Give the AI the text of `SKILL.md`. It needs to be able to *save files* to Google Drive, not just read them. If it can't, it can still write the JSON for you to put in the folder.
 
 ### 3. Try it
 
