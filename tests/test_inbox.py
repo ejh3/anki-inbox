@@ -284,3 +284,17 @@ def test_problems_notify_once(box, monkeypatch):
     run()
     run()
     assert len(said) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights on Windows")
+def test_google_drive_link_is_not_a_second_drive(tmp_path, monkeypatch):
+    monkeypatch.setattr(anki_inbox.Path, "home", lambda: tmp_path)
+    storage = tmp_path / "Library/CloudStorage"
+    drive = storage / "GoogleDrive-a@example.com"
+    (drive / "My Drive").mkdir(parents=True)
+    (tmp_path / "Google Drive").symlink_to(drive)
+    assert anki_inbox.find_drive() == (drive / "My Drive").resolve()
+
+    (storage / "GoogleDrive-b@example.com/My Drive").mkdir(parents=True)
+    with pytest.raises(anki_inbox.SetupError, match="more than one"):
+        anki_inbox.find_drive()

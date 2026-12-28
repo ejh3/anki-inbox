@@ -548,7 +548,8 @@ def find_drive():
     home = Path.home()
     found = [path / "My Drive" for path in sorted((home / "Library/CloudStorage").glob("GoogleDrive-*"))]
     found += [home / "My Drive", home / "Google Drive/My Drive", Path("G:/My Drive")]
-    found = [path for path in found if path.is_dir()]
+    # Drive also links ~/Google Drive to its real folder, so count each folder once.
+    found = list(dict.fromkeys(path.resolve() for path in found if path.is_dir()))
     if len(found) == 1:
         return found[0]
     if found:
